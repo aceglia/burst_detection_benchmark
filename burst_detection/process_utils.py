@@ -15,9 +15,10 @@ def compute_tfr(
     frequency_vector: np.ndarray = None,
     fmin: float = 1,
     fmax: float = 40,
-    n_cycles: int = 7,
+    wavelet_cycles: int = 7,
     normalization_method: str = None,
     superlet_order=(1, 5),
+    norm_time_range=None,
     **normalization_kwargs,
 ):
     """
@@ -60,45 +61,48 @@ def compute_tfr(
     )
     if do_loop:
         tfr = np.zeros((data.shape[0], data.shape[1], len(frequencies), data.shape[2]))
+        tfr_raw = np.zeros((data.shape[0], data.shape[1], len(frequencies), data.shape[2]))
         for i in range(data.shape[0]):
             for j in range(data.shape[1]):
-                tfr[i, j, :, :] = _compute_tfr(
+                tfr_raw[i, j, :, :], tfr[i, j, :, :] = _compute_tfr(
                     data[i, j, :],
                     fs,
                     frequencies,
                     method,
-                    n_cycles,
+                    wavelet_cycles,
                     superlet_order,
                     normalization_method,
                     **normalization_kwargs,
                 )
     else:
-        tfr = _compute_tfr(
-            data, fs, frequencies, method, n_cycles, superlet_order, normalization_method, **normalization_kwargs
+        tfr_raw, tfr = _compute_tfr(
+            data, fs, frequencies, method, wavelet_cycles, superlet_order, normalization_method, **normalization_kwargs
         )
-    return tfr
+    return tfr_raw, tfr
 
 
-def _compute_tfr(data, fs, frequencies, method, n_cycles, superlet_order, normalization_method, **normalization_kwargs):
+
+def _compute_tfr(data, fs, frequencies, method, wavelet_cycles, superlet_order, normalization_method, **normalization_kwargs):        
     if method == TFRMethod.MORLET:
         tfr = mne.time_frequency.tfr_array_morlet(
-            data, sfreq=fs, freqs=frequencies, n_cycles=n_cycles, output="complex"
+            data, sfreq=fs, freqs=frequencies, n_cycles=wavelet_cycles, output="complex"
         )
-        tfr = np.abs(tfr) ** 2  # Power of the TFR
+        tfr_raw = np.abs(tfr) ** 2  # Power of the TFR
 
     elif method == TFRMethod.SUPERLET:
-        tfr = superlets(data, fs, frequencies, n_cycles, ord=superlet_order)
+        tfr_raw = superlets(data, fs, frequencies, wavelet_cycles, ord=superlet_order)
+        tfr_raw = np.abs(tfr_raw)
     else:
         raise ValueError("Unsupported method. Use 'morlet' or 'superlet'.")
 
     if normalization_method == "median":
-        median = np.median(np.abs(tfr), axis=-1, keepdims=True)
-        tfr = tfr / median
+        median = np.median(np.abs(tfr_raw), axis=-1, keepdims=True)
+        tfr = tfr_raw / median
 
     elif normalization_method == "papto":
         exponent, offset = aperiodic_fit(data, fs=fs, **normalization_kwargs, show_fit=False)
         nc = (frequencies ** (exponent)) / (10**offset)
-        tfr = tfr * nc[..., np.newaxis]
+        tfr = tfr_raw * nc[..., np.newaxis]
 
     elif normalization_method == "stppto":
         foof = FOOOF(
@@ -109,12 +113,13 @@ def _compute_tfr(data, fs, frequencies, method, n_cycles, superlet_order, normal
             aperiodic_mode=normalization_kwargs.get("mode", "knee"),
             verbose=False,
         )
-        tfr = get_rp_from_ap_fit(frequencies, foof, tfr).T
-
+        tfr = get_rp_from_ap_fit(frequencies, foof, tfr_raw).T
+    elif normalization_method is None:
+        tfr = tfr_raw
     elif normalization_method is not None:
         raise ValueError("Unsupported normalization method. Use None, 'median', or 'papto'.")
 
-    return tfr
+    return tfr_raw, tfr
 
 
 def get_rp_from_ap_fit(frequencies, foof, tfr):
@@ -158,10 +163,10 @@ def amplitude_envelope(data):
     Compute the amplitude envelope of the input data using the Hilbert transform.
 
     Parameters:
-    - data: 1D array of shape (n_times,)
+    - data: 3D array of shape (n_epochs, n_channels, n_times)
 
     Returns:
-    - envelope: 1D array of shape (n_times,), amplitude envelope of the input data
+    - envelope: 3D array of shape (n_epochs, n_channels, n_times), amplitude envelope of the input data
     """
     envelope = np.zeros_like(data, dtype=float)
     for i in range(data.shape[0]):
@@ -175,14 +180,14 @@ def bandpass_filter(data, lowcut, highcut, fs, order=5):
     Apply a Butterworth bandpass filter to the input data.
 
     Parameters:
-    - data: 1D array of shape (n_times,)
+    - data: 3D array of shape (n_epochs, n_channels, n_times)
     - lowcut: float, low cutoff frequency
     - highcut: float, high cutoff frequency
     - fs: float, sampling frequency of the data
     - order: int, order of the Butterworth filter
 
     Returns:
-    - filtered_data: 1D array of shape (n_times,), bandpass filtered data
+    - filtered_data: 3D array of shape (n_epochs, n_channels, n_times), bandpass filtered data
     """
     nyquist = 0.5 * fs
     low = lowcut / nyquist
@@ -394,7 +399,7 @@ def bg_fit_foof(tfr, freqs):
         aperiodic_mode="knee",
         verbose=True,
     )
-    spectrum = np.mean(tfr, axis=-1)
+    spectrum = np.mean(abs(tfr), axis=-1)
     fm.report(freqs, spectrum, plt_log=True)
     background_log = fm.get_model("aperiodic")
     return 10**background_log
