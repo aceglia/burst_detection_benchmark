@@ -171,7 +171,7 @@ class TimeDomainThresholding(BurstDetectionMethod):
             show_threshold=show_threshold,
         )
 
-    def get_bursts_statistics(self, time_range=None):
+    def get_bursts_statistics(self, time_range=None, **kwargs):
         return super().get_bursts_statistics(self.__class__.__name__, time_range=time_range)
 
 

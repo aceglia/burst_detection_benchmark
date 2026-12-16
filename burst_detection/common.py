@@ -1,10 +1,13 @@
 from abc import ABC, abstractmethod
 from multiprocessing import Pool
+import multiprocessing
 import numpy as np
 import pandas as pd
 from itertools import chain
 
-
+# Module-level worker state
+_WORKER_GROUPS = None
+_WORKER_FREQ_RANGE = None
 
 class BurstDetectionMethod(ABC):
     def __init__(self):
@@ -154,6 +157,45 @@ class BurstDetectionMethod(ABC):
         return moving_avg_stats       
 
     @staticmethod
+    def _init_window_worker(groups, freq_range):
+        """Initialize data once in each worker process."""
+        global _WORKER_GROUPS, _WORKER_FREQ_RANGE
+        _WORKER_GROUPS = groups
+        _WORKER_FREQ_RANGE = freq_range
+
+    @staticmethod
+    def _compute_window_stats_worker(window):
+        """Compute statistics for one window using worker-local data."""
+        start_time, end_time = window
+
+        stats = [
+            group.get_statistics(
+                time_range=(start_time, end_time),
+                freq_range=_WORKER_FREQ_RANGE
+            )
+            for group in _WORKER_GROUPS
+        ]
+
+        stats = pd.concat(stats, ignore_index=True)
+
+        stats = stats[
+            [
+                'burst_rate',
+                'burst_volume',
+                'burst_count',
+                'bursts_duration',
+                'burst_amplitude',
+                'bursts_freq_span',
+                'channel_idx'
+            ]
+        ]
+
+        stats.fillna(np.nan, inplace=True)
+        stats = stats.groupby(['channel_idx']).mean().reset_index()
+        stats['average_time'] = start_time + (end_time - start_time) / 2
+        return stats
+
+    @staticmethod
     def _compute_window_stats(groups, window, freq_range):
         start_time, end_time = window
         stats = [group.get_statistics(time_range=(start_time, end_time), freq_range=freq_range) for g, group in enumerate(groups)]
@@ -168,8 +210,18 @@ class BurstDetectionMethod(ABC):
         """Process window statistics in parallel."""
         all_windows_starts = np.arange(time_range_tmp[0], time_range_tmp[1] - window_size + step_size, step_size)
         all_windows = [(start_time, start_time + window_size) for start_time in all_windows_starts]
-        with Pool(processes=n_jobs) as pool:
-            results = pool.starmap(self._compute_window_stats, [(groups, window, freq_range_tmp) for window in all_windows])
+        n_jobs = min(n_jobs, len(all_windows), multiprocessing.cpu_count())
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(
+            processes=n_jobs,
+            initializer=self._init_window_worker,
+            initargs=(groups, freq_range_tmp)
+        ) as pool:
+            results = pool.map(
+                self._compute_window_stats_worker,
+                all_windows,
+                chunksize=max(1, len(all_windows) // (n_jobs * 4))
+            )
         return pd.concat(results, ignore_index=True)
 
     def _process_singleproc_window_stats(self, groups, window_size, step_size, time_range_tmp, freq_range_tmp):
