@@ -13,7 +13,7 @@ def detect_bursts_tfr(
     min_frequency_width=2,
     threshold=None,
     freqs=None,
-    detection_time_range=None,
+    time_init=0,
 ):
     """
     Detect beta events using thresholded time-frequency regions.
@@ -34,17 +34,19 @@ def detect_bursts_tfr(
         Minimum frequency width of a burst in Hz.
     freqs : ndarray
         Frequencies corresponding to the TFR, shape (frequencies,).
-    detection_time_range : tuple
-        Time range (in seconds) to use for burst detection. If None, the entire signal is used.
+    time_vector : ndarray
+        Time vector corresponding to the TFR, shape (times,).
     Returns
     -------
     burst_list : list of burst class
         List of detected bursts, each represented as a burst class
     """
-    if detection_time_range is not None:
-        start_idx = int(detection_time_range[0] * fs)
-        end_idx = int(detection_time_range[1] * fs)
-        tfr = tfr[..., start_idx:end_idx]
+    if time_init is None:
+        time_init = 0.0
+    if isinstance(time_init, (int, float)):
+        time_init = [time_init]
+    if len(time_init) != tfr.shape[0]:
+        time_init = [time_init[0]] * tfr.shape[0]
     bursts = {}
     for i in range(tfr.shape[0]):
         bursts[i] = {}
@@ -80,10 +82,10 @@ def detect_bursts_tfr(
                 burst = Burst(
                     low_freq=lowerf,
                     high_freq=upperf,
-                    start_time=lowert,
-                    end_time=uppert,
+                    start_time=lowert + time_init[i],
+                    end_time=uppert + time_init[i],
                     peak_freq=freqs[f],
-                    peak_time=t / fs,
+                    peak_time=t / fs + time_init[i],
                     peak_amplitude=p,
                 )
                 burst.threshold = threshold if threshold is not None else p / 2
@@ -91,10 +93,15 @@ def detect_bursts_tfr(
     return bursts
 
 
-def detect_bursts_timeseries(signal, fs, high_thresh, low_thresh, min_duration):
+def detect_bursts_timeseries(signal, fs, high_thresh, low_thresh, min_duration, time_init=0):
     # Find the start and end indices of bursts based on the high and low thresholds
     # signal shape: (n_epochs, n_channels, n_samples)
-
+    if time_init is None:
+        time_init = 0.0
+    if isinstance(time_init, (int, float)):
+        time_init = [time_init]
+    if len(time_init) != signal.shape[0]:
+        time_init = [time_init[0]] * signal.shape[0]
     starts = (signal[..., 1:] >= high_thresh) & (signal[..., :-1] < high_thresh)
     ends = (signal[..., 1:] < low_thresh) & (signal[..., :-1] >= low_thresh)
 
@@ -117,6 +124,7 @@ def detect_bursts_timeseries(signal, fs, high_thresh, low_thresh, min_duration):
             starts_1d = start_idxs[-1][(start_idxs[0] == i) & (start_idxs[1] == j)]
             ends_1d = end_idxs[-1][(end_idxs[0] == i) & (end_idxs[1] == j)]
             low_thresh_1d = low_thresh[i, j]
+            
             # Ensure that each start index has a corresponding end index
             end_positions = np.searchsorted(ends_1d, starts_1d, side="right")
             _, idx = np.unique(end_positions, return_index=True)
@@ -164,17 +172,18 @@ def detect_bursts_timeseries(signal, fs, high_thresh, low_thresh, min_duration):
             end_times = end_times[valid]
             duration_sec = duration_sec[valid]
             time_vector = np.arange(len(signal_1d)) / fs
-
             # Fill in the burst list with the detected bursts
             bursts[i][j].bursts = [
                 Burst(
-                    start_time=start_time,
-                    end_time=end_time,
-                    peak_time=time_vector[signal_1d == np.max(signal_1d[start_idx:end_idx])],
+                    start_time=start_time + time_init[i],
+                    end_time=end_time + time_init[i],
+                    peak_time=time_vector[signal_1d == np.max(signal_1d[start_idx:end_idx])].item() + time_init[i],
                     peak_amplitude=np.max(signal_1d[start_idx:end_idx]),
                 )
                 for start_idx, end_idx, start_time, end_time in zip(starts_1d, ends_1d, start_times, end_times)
             ]
+            for burst in bursts[i][j].bursts:
+                burst.threshold = [low_thresh_1d, high_thresh[i, j]]
     return bursts
 
 

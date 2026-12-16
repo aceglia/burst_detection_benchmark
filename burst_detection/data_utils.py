@@ -8,6 +8,7 @@ class Data:
     def __init__(self, data: np.ndarray | str, event_file: str = None):
         self.event_file = event_file
         self.data = data if isinstance(data, np.ndarray) else self._load_data(data)
+        self.load_event_file(event_file) if event_file is not None else None
         self.fs = None
         self.pd_events = None
         self.epoch_length = None
@@ -25,16 +26,15 @@ class Data:
             self.fs = fs
             return data
         elif data.endswith('.trc') or data.endswith('.TRC'):
-            trc = self._load_trc_file(data, self.event_file)
+            trc = self._load_trc_file(data, None)
             self.fs = trc.fs
             self.channel_names = trc.channel_names
-            self.pd_events = trc.get_event_pd()
             return trc.data
         else:
             raise ValueError("Data must be a numpy array or a file path with extension .mat or .trc.")
 
     def load_event_file(self, event_file: str):
-        self.pd_events = LogFile(event_file, fs=self.fs).event_pd
+        self.pd_events = LogFile(event_file, fs=self.fs).event_pd.copy()
 
     def _load_trc_file(self, file_path: str, event_file: str = None):
         trc = TRCFile(file_path=file_path, log_file_path=event_file)
@@ -100,19 +100,21 @@ class Data:
     def bandpass_filter(self, data, lowcut, highcut, order=5):
         return bandpass_filter(data, lowcut=lowcut, highcut=highcut, fs=self.fs, order=order)
 
-    def get_trial(self, trial_type, window=None, on_event="ST"):
-        if window is None:
+    def get_trial(self, time_range=None, on_event="ST", trial_label=None):
+        if time_range is None:
             window = [0, self.epoch_length]
-        idxs = self._get_trials_by_event(self._get_trials_by_type(self.pd_events, trial_type), on_event)["frame_idx"].values
+        else:
+            window = time_range
+        idxs = self._get_trials_by_event(self._get_trials_by_type(self.pd_events, trial_label), on_event)["frame_idx"].values
         return np.array([self.data[:, start_idx + int(window[0] * self.fs):start_idx + int(window[1] * self.fs)] for start_idx in idxs])
 
-    def split_epochs(self, type="trials", time_range=None, on_event="ST", trial_label=None):
-        if type == "trials":
-            self.trials_epochs = {"type": type, "time_range": time_range, "on_event": on_event, "trial_label": trial_label}
-        elif type == "detection":
-            self.detection_epochs = {"type": type, "time_range": time_range, "on_event": on_event, "trial_label": trial_label}
-        elif type == "normalization":
-            self.normalization_epochs = {"type": type, "time_range": time_range, "on_event": on_event, "trial_label": trial_label}
+    def split_epochs(self, data_type="trials", time_range=None, on_event="ST", trial_label=None):
+        if data_type == "trials":
+            self.trials_epochs = {"time_range": time_range, "on_event": on_event, "trial_label": trial_label}
+        elif data_type == "detection":
+            self.detection_epochs = {"time_range": time_range, "on_event": on_event, "trial_label": trial_label}
+        elif data_type == "normalization":
+            self.normalization_epochs = {"time_range": time_range, "on_event": on_event, "trial_label": trial_label}
         else:
             raise ValueError("Type must be 'trials', 'detection', or 'normalization'.")
 

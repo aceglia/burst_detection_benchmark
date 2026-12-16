@@ -67,9 +67,9 @@ class BurstDetector:
         return self.detector.plot_bursts(data_range=data_range, show=show, colorbar=colorbar)
 
     def _prepare_data_for_detection(self):
-        self.data.split_epochs(type="trials", **self.config.get_trials_epochs())
-        self.data.split_epochs(type="detection", **self.config.get_detection_epochs())
-        self.data.split_epochs(type="normalization", **self.config.get_normalization_epochs())
+        self.data.split_epochs(data_type="trials", **self.config.get_trials_epochs())
+        self.data.split_epochs(data_type="detection", **self.config.get_detection_epochs())
+        self.data.split_epochs(data_type="normalization", **self.config.get_normalization_epochs())
 
     def _init_detector(self):
         detection_method = self.config.detection_method

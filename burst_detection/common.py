@@ -1,5 +1,8 @@
 from abc import ABC, abstractmethod
 import numpy as np
+import pandas as pd
+from itertools import chain
+
 
 
 class BurstDetectionMethod(ABC):
@@ -30,9 +33,125 @@ class BurstDetectionMethod(ABC):
         )
 
     @abstractmethod
+    def window_based_burst_detection(self, time_windows, *args, **kwargs):
+        """
+        Detect bursts within specified time windows.
+
+        Parameters:
+        -----------
+        windows : list of tuples
+            List of time windows (start_time, end_time) for burst detection.
+        *args, **kwargs : additional arguments
+            Additional arguments to pass to the detect_bursts method.
+        """
+        pass
+
+    def substract_window_start_bursts(self, window_start_bursts):
+        """
+        Align detected bursts to specified time windows.
+
+        Parameters:
+        -----------
+        time_windows : list of tuples
+            List of time windows (start_time, end_time) for aligning bursts.
+        """
+        if isinstance(window_start_bursts, (int, float)):
+            window_start_bursts = [window_start_bursts] * len(self.bursts)
+        elif len(window_start_bursts) != len(self.bursts):
+            window_start_bursts = [window_start_bursts[0]] * len(self.bursts)
+        if self.bursts is None:
+            raise ValueError("Bursts have not been detected yet. Please run detect_bursts first.")
+        for epoch in self.bursts.keys():
+            bursts = self.bursts[epoch]
+            for key, burst in bursts.items():
+                if burst is not None:
+                    burst.substract_window_start(window_start_bursts[epoch])
+
+    @abstractmethod
     def plot_bursts(self, *args, **kwargs):
         pass
 
     @abstractmethod
-    def get_bursts_features(self, *args, **kwargs):
-        pass
+    def get_bursts_statistics(self, name: str, time_range: float = None, freq_range: float = None, *args, **kwargs):
+        if time_range is not None and (not isinstance(time_range, (tuple, list, np.ndarray)) and len(time_range) != len(self.bursts.keys()) and len(time_range) != 2):
+            raise ValueError("time_range must be a tuple of length 2 or a list of tuples with length equal to the number of epochs.")
+        elif time_range is not None and len(time_range) == 2:
+            time_range = [time_range] * len(self.bursts.keys())
+        else:
+            time_range = [None] * len(self.bursts.keys())
+        if freq_range is not None and (not isinstance(freq_range, (tuple, list, np.ndarray)) and len(freq_range) != len(self.bursts.keys()) and len(freq_range) != 2):
+            raise ValueError("freq_range must be a tuple of length 2 or a list of tuples with length equal to the number of epochs.")
+        elif freq_range is not None and len(freq_range) == 2:
+            freq_range = [freq_range] * len(self.bursts.keys())
+        else:
+            freq_range = [None] * len(self.bursts.keys())
+        burst_stats_pd = None
+        for epoch in self.bursts.keys():
+            bursts = self.bursts[epoch]
+            for key, burst in bursts.items():
+                if burst is not None:
+                    pd_tmp = burst.get_statistics(time_range[epoch], freq_range=freq_range[epoch])
+                    burst_stats_pd = pd.concat([burst_stats_pd, pd_tmp], ignore_index=True)
+        return burst_stats_pd
+
+    def get_moving_average_statistics(self, window_size, step_size, time_range=None, freq_range=None):
+        """
+        Compute moving average statistics of bursts over specified time windows.
+
+        Parameters:
+        -----------
+        window_size : float
+            Size of the moving window in seconds.
+        step_size : float
+            Step size for moving the window in seconds.
+        time_range : tuple, optional
+            Time range (start_time, end_time) for computing statistics. If None, uses the entire signal duration.
+
+        Returns:
+        --------
+        pd.DataFrame
+            DataFrame containing moving average statistics of bursts.
+        """       
+        if time_range is not None and (not isinstance(time_range, (tuple, list, np.ndarray)) and len(time_range) != len(self.bursts.keys()) and len(time_range) != 2):
+            raise ValueError("time_range must be a tuple of length 2 or a list of tuples with length equal to the number of epochs.")
+        elif time_range is not None and len(time_range) == 2:
+            time_range = [time_range] * len(self.bursts.keys())
+        else:
+            time_range = [None] * len(self.bursts.keys())
+        if freq_range is not None and (not isinstance(freq_range, (tuple, list, np.ndarray)) and len(freq_range) != len(self.bursts.keys()) and len(freq_range) != 2):
+            raise ValueError("freq_range must be a tuple of length 2 or a list of tuples with length equal to the number of epochs.")
+        elif freq_range is not None and len(freq_range) == 2:
+            freq_range = [freq_range] * len(self.bursts.keys())
+        else:
+            freq_range = [None] * len(self.bursts.keys())
+
+        burst_stats_pd = None
+        merged = {
+            ch: list(chain.from_iterable([epoch[ch]] for epoch in self.bursts.values()))
+            for ch in (0, 1)
+        }
+        moving_avg_stats = None
+        for chan, groups in merged.items():
+            if groups is not None:
+                fs = groups[0].fs if groups[0].fs is not None else self.fs
+                min_possible_step_size = 1 / fs if fs is not None else 0.001
+                if step_size < min_possible_step_size:
+                    step_size = min_possible_step_size
+                    print(f"Warning: step_size is smaller than the minimum possible step size based on the sampling frequency. Setting step_size to {min_possible_step_size}.")
+                time_range_tmp = np.unique([group._check_time_range(time_range[g]) for g, group in enumerate(groups)])
+                freq_range_tmp = np.unique([group._check_freq_range(freq_range[g]) for g, group in enumerate(groups)])
+                if len(freq_range_tmp) != 2:
+                    raise ValueError("Different frequency ranges detected across epochs. Please provide a consistent frequency range for all epochs.")
+                if len(time_range_tmp) != 2:
+                    raise ValueError("Different time ranges detected across epochs. Please provide a consistent time range for all epochs.")
+                for start_time in np.arange(time_range_tmp[0], time_range_tmp[1] - window_size + step_size, step_size):
+                    end_time = start_time + window_size
+                    stats = [group.get_statistics(time_range=(start_time, end_time), freq_range=freq_range_tmp) for g, group in enumerate(groups)]
+                    stats = pd.concat(stats, ignore_index=True)
+                    stats = stats[['burst_rate', 'burst_volume', 'burst_count', 'bursts_duration', 'burst_amplitude', 'bursts_freq_span', 'channel_idx']]
+                    stats.fillna(np.nan, inplace=True)
+                    stats = stats.groupby(['channel_idx']).mean().reset_index()
+                    stats['average_time'] = start_time + window_size / 2
+                    moving_avg_stats = pd.concat([moving_avg_stats, stats], ignore_index=True)
+        return moving_avg_stats
+        
