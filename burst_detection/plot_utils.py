@@ -22,6 +22,7 @@ def plot_bursts_1d(
     channel_idx=None,
     t_range=None,
     t_display_range=None,
+    show_threshold=True,
 ):
     n_rows = 2 if tfr_plot else 1
     fig, axes = plt.subplots(n_rows, 1, figsize=(12, 6), sharex=True)
@@ -43,7 +44,7 @@ def plot_bursts_1d(
     ]
     colors = ["green", "red"]
     burst_for_thres = bursts[0] if bursts else None
-    if burst_for_thres is not None and burst_for_thres.threshold is not None:
+    if show_threshold and burst_for_thres is not None and burst_for_thres.threshold is not None:
         if not isinstance(burst_for_thres.threshold, (list, np.ndarray)):
             burst_for_thres.threshold = [burst_for_thres.threshold]
         [axes[0].axhline(burst_for_thres.threshold[i], color=colors[i], linestyle="--", label="Threshold") for i in range(len(burst_for_thres.threshold))]
@@ -129,6 +130,7 @@ def plot_bursts(
     t_display_range=None,
     tfr_plot=True,
     average_frequency=False,
+    show_threshold=True,
 ):
     if average_frequency:
         frequency_vector = np.arange(tfr.shape[0])
@@ -171,6 +173,7 @@ def plot_bursts(
                 channel_idx=j,
                 t_range=t_range,
                 t_display_range=t_display_range,
+                show_threshold=show_threshold
             )
             all_figs.append([fig, ax])
     if show:

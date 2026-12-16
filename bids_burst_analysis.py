@@ -1,4 +1,5 @@
 import os
+from time import time
 
 from matplotlib import pyplot as plt
 import numpy as np
@@ -10,7 +11,8 @@ from burst_detection.enums import TFRMethod, ThresholdMethod
 from burst_detection.threshold import FrequencyDomainThresholding, TimeDomainThresholding
 from burst_detection.process_utils import _get_epoch_windows
 
-def plot_random_burst_detection(burst_detection_method, n_epochs=2, save_path=None, show=False):
+
+def plot_random_burst_detection(burst_detection_method, n_epochs=2, save_path=None, show=False, cond=None):
     """
     Plot random bursts detected in the data using the specified burst detection method.
 
@@ -27,16 +29,20 @@ def plot_random_burst_detection(burst_detection_method, n_epochs=2, save_path=No
     """
     # Randomly select epochs to plot
     random_epochs = np.random.choice(len(burst_detection_method.bursts), size=n_epochs, replace=False)
-
     for epoch_idx in random_epochs:
-        all_figs = burst_detection_method.plot_bursts(epoch_idx=[epoch_idx], show=False)
+        all_figs = burst_detection_method.plot_bursts(
+            epoch_idx=[epoch_idx],
+            show=False,
+            show_threshold=False if isinstance(burst_detection_method, FrequencyDomainThresholding) else True,
+        )
         for f, (fig, _) in enumerate(all_figs):
             if save_path is not None:
-                fig.savefig(os.path.join(save_path, f"epoch_{epoch_idx}_channel_{f}.png"))
+                fig.savefig(os.path.join(save_path, f"{cond}_epoch_{epoch_idx}_channel_{f}.png"))
             if not show:
                 plt.close(fig)
     if show:
         plt.show()
+
 
 def plot_moving_average_statistics(moving_avg_stats, save_path=None, show=False):
     """
@@ -51,13 +57,16 @@ def plot_moving_average_statistics(moving_avg_stats, save_path=None, show=False)
     show : bool
         Whether to display the plots.
     """
+    path_map = {"time_domain": "time_bursts_detection", "frequency_domain": "frequency_bursts_detection"}
     for method in moving_avg_stats["method"].unique():
         method_data = moving_avg_stats[moving_avg_stats["method"] == method]
+        height = 3 if method == "time_domain" else 2
+        range = 6 if method == "time_domain" else 8
         for part in method_data["part"].unique():
             part_data = method_data[method_data["part"] == part]
             # for channel in part_data["channel_idx"].unique():
             channel_data = part_data
-            ssd_mean = channel_data['ssd_mean'].values[0] if 'ssd_mean' in channel_data.columns else 0
+            ssd_mean = channel_data["ssd_mean"].values[0] if "ssd_mean" in channel_data.columns else 0
             metrics = ["burst_count", "burst_volume", "bursts_duration", "burst_amplitude"]
             if method == "time_domain":
                 metrics.remove("burst_volume")
@@ -67,25 +76,31 @@ def plot_moving_average_statistics(moving_avg_stats, save_path=None, show=False)
                 var_name="metric",
                 value_name="value",
             )
-            sns.catplot(
+            sns.relplot(
                 data=long_data,
                 x="average_time",
                 y="value",
                 hue="condition",
                 col="metric",
                 kind="line",
-                col_wrap=4,
+                col_wrap=1,
+                errorbar=None,
+                height=height,
+                aspect=range,
+                facet_kws={"sharey": False, "sharex": True},
             )
+            plt.legend(title="Condition")
             # add vertical line at ssd_mean for each subplot
             for ax in plt.gcf().axes:
                 ax.axvline(x=ssd_mean, color="red", linestyle="--", label="SSD Mean")
                 ax.legend()
             if save_path is not None:
-                plt.savefig(os.path.join(save_path, method, part, f"moving_avg.png"))
+                plt.savefig(os.path.join(save_path, path_map[method], part, f"moving_avg.png"))
             if not show:
                 plt.close()
     if show:
         plt.show()
+
 
 min_duration = 0
 median = {
@@ -115,7 +130,10 @@ if __name__ == "__main__":
     for part in parts:
         os.makedirs(os.path.join(analysis_root, "time_bursts_detection", part), exist_ok=True)
         os.makedirs(os.path.join(analysis_root, "frequency_bursts_detection", part), exist_ok=True)
-        for dir in [os.path.join(analysis_root, "time_bursts_detection", part), os.path.join(analysis_root, "frequency_bursts_detection", part)]:
+        for dir in [
+            os.path.join(analysis_root, "time_bursts_detection", part),
+            os.path.join(analysis_root, "frequency_bursts_detection", part),
+        ]:
             shutil.rmtree(dir, ignore_errors=True)
             os.makedirs(dir, exist_ok=True)
 
@@ -132,13 +150,17 @@ if __name__ == "__main__":
             "GO_SUCCESSFUL": "ssd",
             "GO_UNSUCCESSFUL": "ssd",
         }
-        epoch_class = event_df['epoch_class'].unique()
+        epoch_class = event_df["epoch_class"].unique()
+        epoch_to_process = ["GO_SUCCESSFUL", "STOP_SUCCESSFUL"]
         frequency_based_detector = FrequencyDomainThresholding()
         time_based_detector = TimeDomainThresholding()
-        for class_ep in epoch_class:
-            if class_ep == 'DISCARD':
+        for class_ep in epoch_to_process:
+            if class_ep == "DISCARD":
                 continue
-            windows = [event_df[event_df['epoch_class'] == class_ep]['GO_onset'].values/1000, event_df[event_df['epoch_class'] == class_ep]['GO_onset'].values/1000 + 1]
+            windows = [
+                event_df[event_df["epoch_class"] == class_ep]["GO_onset"].values / 1000 - 0.2,
+                event_df[event_df["epoch_class"] == class_ep]["GO_onset"].values / 1000 + 1.2,
+            ]
             windows = np.array(windows).T
             total_bursts = {}
             count = 0
@@ -154,22 +176,30 @@ if __name__ == "__main__":
                 recompute_signal=False,
             )
             time_based_detector.substract_window_start_bursts([window[0] for window in windows])
-            plot_random_burst_detection(time_based_detector, n_epochs=5, save_path=os.path.join(analysis_root, "time_bursts_detection", part), show=False)
-            moving_avg_stats = time_based_detector.get_moving_average_statistics(window_size=0.05, step_size=0.01)
+            plot_random_burst_detection(
+                time_based_detector,
+                n_epochs=5,
+                save_path=os.path.join(analysis_root, "time_bursts_detection", part),
+                show=False,
+                cond=epoch_mapping[class_ep],
+            )
+            moving_avg_stats = time_based_detector.get_moving_average_statistics(
+                window_size=0.05, step_size=0.001, n_jobs=8, time_range=[0.2, 1.2]
+            )
             moving_avg_stats["condition"] = epoch_mapping[class_ep]
             moving_avg_stats["part"] = part
             moving_avg_stats["method"] = "time_domain"
             moving_avg_stats_total = pd.concat([moving_avg_stats_total, moving_avg_stats], ignore_index=True)
-            ssd_mean = event_df[event_df['epoch_class'] == class_ep]['ssd'].mean() / 1000
+            ssd_mean = event_df[event_df["epoch_class"] == class_ep]["ssd"].mean() / 1000
             # time_based_detector.plot_bursts(epoch_idx=[5], channel_idx=[0, 1], show=True, t_display_range=(data_init["T_MIN"], data_init["T_MAX"]))
-            ssd_values = event_df[event_df['epoch_class'] == class_ep]['ssd'].values
-            time_detection = [ssd_values, ssd_values + [ssrt]*len(ssd_values)]
+            ssd_values = event_df[event_df["epoch_class"] == class_ep]["ssd"].values
+            time_detection = [ssd_values, ssd_values + [ssrt] * len(ssd_values)]
             time_detection = np.array(time_detection).T / 1000
             bursts_stats_tmp_windowed = time_based_detector.get_bursts_statistics(time_range=time_detection)
             bursts_stats_tmp_windowed["method"] = "time_domain"
             bursts_stats_tmp_windowed["condition"] = epoch_mapping[class_ep]
             bursts_stats_tmp_windowed["part"] = part
-            bursts_stats_tmp = time_based_detector.get_bursts_statistics()
+            bursts_stats_tmp = time_based_detector.get_bursts_statistics(time_range=(0.2, 1.2))
             bursts_stats_tmp["method"] = "time_domain"
             bursts_stats_tmp["condition"] = epoch_mapping[class_ep]
             bursts_stats_tmp["part"] = part
@@ -190,28 +220,38 @@ if __name__ == "__main__":
                 **median,
             )
             frequency_based_detector.substract_window_start_bursts([window[0] for window in windows])
-            plot_random_burst_detection(frequency_based_detector, n_epochs=5, save_path=os.path.join(analysis_root, "frequency_bursts_detection", part), show=False)
-            time_detection = [ssd_values, ssd_values + [ssrt]*len(ssd_values)]
+            plot_random_burst_detection(
+                frequency_based_detector,
+                n_epochs=5,
+                save_path=os.path.join(analysis_root, "frequency_bursts_detection", part),
+                show=False,
+                cond=epoch_mapping[class_ep],
+            )
+            time_detection = [ssd_values, ssd_values + [ssrt] * len(ssd_values)]
             time_detection = np.array(time_detection).T / 1000
-            bursts_stats_tmp_windowed = frequency_based_detector.get_bursts_statistics(time_range=time_detection, freq_range=freq_final)
-            moving_avg_stats = frequency_based_detector.get_moving_average_statistics(window_size=0.5, step_size=0.1, freq_range=freq_final)
+            bursts_stats_tmp_windowed = frequency_based_detector.get_bursts_statistics(
+                time_range=time_detection, freq_range=freq_final
+            )
+            moving_avg_stats = frequency_based_detector.get_moving_average_statistics(
+                time_range=time_detection, window_size=0.5, step_size=0.001, freq_range=freq_final, n_jobs=8
+            )
             moving_avg_stats["condition"] = epoch_mapping[class_ep]
             moving_avg_stats["part"] = part
             moving_avg_stats["method"] = "frequency_domain"
             moving_avg_stats_total = pd.concat([moving_avg_stats_total, moving_avg_stats], ignore_index=True)
-            moving_avg_stats_total['ssd_mean'] = ssd_mean
+            moving_avg_stats_total["ssd_mean"] = ssd_mean
             bursts_stats_tmp_windowed["method"] = "frequency_domain"
             bursts_stats_tmp_windowed["condition"] = epoch_mapping[class_ep]
             bursts_stats_tmp_windowed["part"] = part
             bursts_stats_st_ssrt = pd.concat([bursts_stats_st_ssrt, bursts_stats_tmp_windowed], ignore_index=True)
-            bursts_stats_tmp = frequency_based_detector.get_bursts_statistics(freq_range=freq_final)
+            bursts_stats_tmp = frequency_based_detector.get_bursts_statistics(time_range=(0.2, 1.2), freq_range=freq_final)
             bursts_stats_tmp["method"] = "frequency_domain"
             bursts_stats_tmp["condition"] = epoch_mapping[class_ep]
             bursts_stats_tmp["part"] = part
             bursts_stats = pd.concat([bursts_stats, bursts_stats_tmp], ignore_index=True)
 
             # frequency_based_detector.plot_bursts(average_frequency=True, channel_idx=[1], show=True, t_display_range=(data_init["T_MIN"], data_init["T_MAX"]))
-    plot_moving_average_statistics(moving_avg_stats_total, save_path=analysis_root, show=False)
+    plot_moving_average_statistics(moving_avg_stats_total, save_path=analysis_root, show=True)
     sns.set_theme(style="whitegrid", context="talk")
     # replace None with 0
     bursts_stats.fillna(np.nan, inplace=True)

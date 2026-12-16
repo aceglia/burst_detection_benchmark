@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from multiprocessing import Pool
 import numpy as np
 import pandas as pd
 from itertools import chain
@@ -94,7 +95,7 @@ class BurstDetectionMethod(ABC):
                     burst_stats_pd = pd.concat([burst_stats_pd, pd_tmp], ignore_index=True)
         return burst_stats_pd
 
-    def get_moving_average_statistics(self, window_size, step_size, time_range=None, freq_range=None):
+    def get_moving_average_statistics(self, window_size, step_size, time_range=None, freq_range=None, n_jobs=1):
         """
         Compute moving average statistics of bursts over specified time windows.
 
@@ -144,14 +145,37 @@ class BurstDetectionMethod(ABC):
                     raise ValueError("Different frequency ranges detected across epochs. Please provide a consistent frequency range for all epochs.")
                 if len(time_range_tmp) != 2:
                     raise ValueError("Different time ranges detected across epochs. Please provide a consistent time range for all epochs.")
-                for start_time in np.arange(time_range_tmp[0], time_range_tmp[1] - window_size + step_size, step_size):
-                    end_time = start_time + window_size
-                    stats = [group.get_statistics(time_range=(start_time, end_time), freq_range=freq_range_tmp) for g, group in enumerate(groups)]
-                    stats = pd.concat(stats, ignore_index=True)
-                    stats = stats[['burst_rate', 'burst_volume', 'burst_count', 'bursts_duration', 'burst_amplitude', 'bursts_freq_span', 'channel_idx']]
-                    stats.fillna(np.nan, inplace=True)
-                    stats = stats.groupby(['channel_idx']).mean().reset_index()
-                    stats['average_time'] = start_time + window_size / 2
-                    moving_avg_stats = pd.concat([moving_avg_stats, stats], ignore_index=True)
+                if n_jobs > 1:
+                    stats = self._process_multiproc_window_stats(groups, window_size, step_size, time_range_tmp, freq_range_tmp, n_jobs=n_jobs)
+                else:
+                    stats = self._process_singleproc_window_stats(groups, window_size, step_size, time_range_tmp, freq_range_tmp)
+                moving_avg_stats = pd.concat([moving_avg_stats, stats], ignore_index=True)
+
+        return moving_avg_stats       
+
+    @staticmethod
+    def _compute_window_stats(groups, window, freq_range):
+        start_time, end_time = window
+        stats = [group.get_statistics(time_range=(start_time, end_time), freq_range=freq_range) for g, group in enumerate(groups)]
+        stats = pd.concat(stats, ignore_index=True)
+        stats = stats[['burst_rate', 'burst_volume', 'burst_count', 'bursts_duration', 'burst_amplitude', 'bursts_freq_span', 'channel_idx']]
+        stats.fillna(np.nan, inplace=True)
+        stats = stats.groupby(['channel_idx']).mean().reset_index()
+        stats['average_time'] = start_time + (end_time - start_time) / 2
+        return stats
+
+    def _process_multiproc_window_stats(self, groups, window_size, step_size, time_range_tmp, freq_range_tmp, n_jobs=4):
+        """Process window statistics in parallel."""
+        all_windows_starts = np.arange(time_range_tmp[0], time_range_tmp[1] - window_size + step_size, step_size)
+        all_windows = [(start_time, start_time + window_size) for start_time in all_windows_starts]
+        with Pool(processes=n_jobs) as pool:
+            results = pool.starmap(self._compute_window_stats, [(groups, window, freq_range_tmp) for window in all_windows])
+        return pd.concat(results, ignore_index=True)
+
+    def _process_singleproc_window_stats(self, groups, window_size, step_size, time_range_tmp, freq_range_tmp):
+        moving_avg_stats = None
+        for start_time in np.arange(time_range_tmp[0], time_range_tmp[1] - window_size + step_size, step_size):
+            end_time = start_time + window_size
+            stats = self._compute_window_stats(groups, (start_time, end_time), freq_range_tmp)
+            moving_avg_stats = pd.concat([moving_avg_stats, stats], ignore_index=True)
         return moving_avg_stats
-        

@@ -156,7 +156,7 @@ def _norm_tfr(
 def _compute_tfr(data, fs, frequencies, method, wavelet_cycles, superlet_order, n_job=2):
     if method == TFRMethod.MORLET:
         tfr = mne.time_frequency.tfr_array_morlet(
-            data, sfreq=fs, freqs=frequencies, n_cycles=wavelet_cycles, output="complex"  # , n_jobs=n_job
+            data, sfreq=fs, freqs=frequencies, n_cycles=wavelet_cycles, output="complex", n_jobs=n_job
         )
         tfr_raw = np.abs(tfr) ** 2  # Power of the TFR
     elif method == TFRMethod.SUPERLET:

@@ -41,13 +41,17 @@ class TimeDomainThresholding(BurstDetectionMethod):
                 data, self.frequency_band[0], self.frequency_band[1], fs, order=bp_filter_order
             )
             self.amplitude_envelope = amplitude_envelope(self.filtered_signal)
-
+        windows_slices = [(int(window[0] * fs), int(window[1] * fs)) for window in time_windows]
+        if any(slice[1] - slice[0] != windows_slices[0][1] - windows_slices[0][0] for slice in windows_slices):
+            min_length = min(slice[1] - slice[0] for slice in windows_slices)
+            windows_slices = [(slice[0], slice[0] + min_length) for slice in windows_slices]
         epoched_envelope = np.array(
             [
-                self.amplitude_envelope[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)]
-                for window in time_windows
+                self.amplitude_envelope[0, ..., window[0] : window[1]]
+                for window in windows_slices
             ]
         )
+        self.time_windows = np.array(windows_slices) / fs
         median_amp = np.median(epoched_envelope, axis=-1, keepdims=True)
         low_thresh = low_thresh if low_thresh is not None else high_thresh
         high_thresh = (
@@ -63,7 +67,7 @@ class TimeDomainThresholding(BurstDetectionMethod):
             high_thresh,
             low_thresh,
             min_duration,
-            time_init=[window[0] for window in time_windows],
+            time_init=[window[0] for window in self.time_windows],
         )
 
     def detect_bursts(
@@ -130,15 +134,23 @@ class TimeDomainThresholding(BurstDetectionMethod):
     def get_bursts(self):
         return self.bursts
 
-    def plot_bursts(self, data_range=None, epoch_idx=None, channel_idx=None, show=True, t_range=None, t_display_range=None):
+    def plot_bursts(
+        self, data_range=None, epoch_idx=None, channel_idx=None, show=True, t_range=None, t_display_range=None, show_threshold=True
+    ):
         if not self.is_bursts_computed:
             raise RuntimeError("Bursts have not been computed yet. Call detect_beta_bursts() first.")
         if self.time_windows is not None:
             processed_signal = np.array(
-                [self.filtered_signal[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)] for window in self.time_windows]
+                [
+                    self.filtered_signal[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)]
+                    for window in self.time_windows
+                ]
             )
             envelope = np.array(
-                [self.amplitude_envelope[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)] for window in self.time_windows]
+                [
+                    self.amplitude_envelope[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)]
+                    for window in self.time_windows
+                ]
             )
         else:
             processed_signal = self.filtered_signal
@@ -156,6 +168,7 @@ class TimeDomainThresholding(BurstDetectionMethod):
             tfr_plot=False,
             show=show,
             t_display_range=t_display_range,
+            show_threshold=show_threshold,
         )
 
     def get_bursts_statistics(self, time_range=None):
@@ -197,7 +210,6 @@ class FrequencyDomainThresholding(BurstDetectionMethod):
     ):
         super().detect_bursts(frequency_band=frequency_band, step=step, n_freqs_steps=n_freqs_steps)
         self.burst_frequency_band = burst_frequency_band if burst_frequency_band is not None else frequency_band
-        self.time_windows = time_windows
         self.fs = fs
         if recompute_tfr or self.tfr is None or self.tfr_raw is None:
             data = check_signal_dims(data)
@@ -226,11 +238,15 @@ class FrequencyDomainThresholding(BurstDetectionMethod):
                 wavelet_cycles=wavelet_cycles,
                 n_job=n_job,
             )
-        all_lengths = [window[1] - window[0] for window in time_windows]
         # if len(set(all_lengths)) > 1:
         #     raise ValueError("All time windows must have the same length for window-based burst detection.")
+        windows_slices = [(int(window[0] * fs), int(window[1] * fs)) for window in time_windows]
+        if any(window[1] - window[0] != windows_slices[0][1] - windows_slices[0][0] for window in windows_slices):
+            min_length = min(window[1] - window[0] for window in windows_slices)
+            windows_slices = [(window[0], window[0] + min_length) for window in windows_slices]
+        self.time_windows = np.array(windows_slices) / fs
         tfr_epoched = np.array(
-            [self.tfr_raw[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)] for window in time_windows]
+            [self.tfr_raw[0, ..., window[0]:window[1]] for window in windows_slices]
         )
         if norm_over_windows:
             self.tfr, self.time_vector = norm_tfr(
@@ -251,7 +267,7 @@ class FrequencyDomainThresholding(BurstDetectionMethod):
         )
         self.tfr = self.tfr[..., common_idx, :]
         self.frequency_vector = self.frequency_vector[common_idx]
-        time_init_list = [window[0] for window in time_windows]
+        time_init_list = [window[0] for window in self.time_windows]
         self.bursts = detect_bursts_tfr(
             tfr=self.tfr,
             prominence_factor=prominence_factor,
@@ -371,15 +387,31 @@ class FrequencyDomainThresholding(BurstDetectionMethod):
         )
         return self.tfr
 
-    def plot_bursts(self, data_range=None, epoch_idx=None, channel_idx=None, show=True, colorbar=False, t_range=None, t_display_range=None, average_frequency=False):
+    def plot_bursts(
+        self,
+        data_range=None,
+        epoch_idx=None,
+        channel_idx=None,
+        show=True,
+        colorbar=False,
+        t_range=None,
+        t_display_range=None,
+        average_frequency=False,
+        show_threshold=False,
+    ):
         if self.tfr is None:
             raise RuntimeError("Bursts have not been computed yet. Call detect_bursts() first.")
         processed_signal = self.filtered_signal if not np.all(np.equal(self.filtered_signal, self.signal)) else None
         if processed_signal is None:
-            processed_signal = bandpass_filter(self.signal, self.burst_frequency_band[0], self.burst_frequency_band[1], self.fs)
+            processed_signal = bandpass_filter(
+                self.signal, self.burst_frequency_band[0], self.burst_frequency_band[1], self.fs
+            )
         if self.time_windows is not None:
             processed_signal = np.array(
-                [processed_signal[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)] for window in self.time_windows]
+                [
+                    processed_signal[0, ..., int(window[0] * self.fs) : int(window[1] * self.fs)]
+                    for window in self.time_windows
+                ]
             )
         return plot_bursts(
             signal=processed_signal,
@@ -396,7 +428,8 @@ class FrequencyDomainThresholding(BurstDetectionMethod):
             colorbar=colorbar,
             t_range=t_range,
             t_display_range=t_display_range,
-            average_frequency=average_frequency
+            show_threshold=show_threshold,
+            average_frequency=average_frequency,
         )
 
     def get_bursts_statistics(self, time_range=None, freq_range=None):
